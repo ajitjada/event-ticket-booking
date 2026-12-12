@@ -105,6 +105,18 @@ export const eventIdParamSchema = z.object({
   }),
 });
 
+export const addSeatsSchema = z.object({
+  params: z.object({
+    id: validObjectId,
+  }),
+  body: z.object({
+    seats: z
+      .number({ message: 'Seats must be a valid number' })
+      .int('Seats must be a whole number')
+      .min(1, 'Seats must be at least 1'),
+  }),
+});
+
 export const listEventsQuerySchema = z.object({
   query: z
     .object({

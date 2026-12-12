@@ -179,6 +179,20 @@ export class EventService {
     return this.toEventDto(event);
   }
 
+  public async addSeats(id: string, seats: number): Promise<EventDto> {
+    const updated = await EventModel.findByIdAndUpdate(
+      id,
+      { $inc: { totalSeats: seats, availableSeats: seats } },
+      { new: true, runValidators: true },
+    );
+
+    if (!updated) {
+      throw new AppError('Event not found', 404);
+    }
+
+    return this.toEventDto(updated);
+  }
+
   public async listUpcomingEvents(query: ListEventsQuery): Promise<PaginatedEventsDto> {
     const now = new Date();
     const dateFilter: Record<string, Date> = { $gt: now };

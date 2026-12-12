@@ -4,6 +4,7 @@ import { requireAdmin } from '../middleware/admin.middleware';
 import { authenticate } from '../middleware/auth.middleware';
 import { validateRequest } from '../middleware/validate.middleware';
 import {
+  addSeatsSchema,
   createEventSchema,
   eventIdParamSchema,
   listEventsQuerySchema,
@@ -38,6 +39,13 @@ router.put(
   requireAdmin,
   validateRequest(updateEventSchema),
   eventController.updateEvent,
+);
+router.patch(
+  '/:id/seats',
+  authenticate,
+  requireAdmin,
+  validateRequest(addSeatsSchema),
+  eventController.addSeats,
 );
 router.delete(
   '/:id',

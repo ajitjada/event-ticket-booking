@@ -435,4 +435,62 @@ describe('Event Management API (/api/events)', () => {
       });
     });
   });
+
+  describe('PATCH /api/events/:id/seats (Add Seats)', () => {
+    it('25. Only admin can add seats (normal user rejected with 403, unauthenticated with 401)', async () => {
+      const unauthRes = await request(app)
+        .patch(`/api/events/${validEventId}/seats`)
+        .send({ seats: 20 });
+      expect(unauthRes.status).toBe(401);
+
+      const userRes = await request(app)
+        .patch(`/api/events/${validEventId}/seats`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ seats: 20 });
+      expect(userRes.status).toBe(403);
+      expect(mockedEventModel.findByIdAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('26. Validate seats as a positive whole number (400)', async () => {
+      for (const invalidSeats of [0, -10, 5.5, '25', undefined]) {
+        const res = await request(app)
+          .patch(`/api/events/${validEventId}/seats`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .send(invalidSeats === undefined ? {} : { seats: invalidSeats });
+
+        expect(res.status).toBe(400);
+        expect(res.body.success).toBe(false);
+      }
+      expect(mockedEventModel.findByIdAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('27. Admin can increase availableSeats and totalSeats atomically', async () => {
+      mockedEventModel.findByIdAndUpdate.mockResolvedValue({
+        _id: validEventId,
+        eventCode: 'ROCK-2026',
+        name: 'Rock Night Live',
+        venue: 'Grand Arena',
+        category: 'Music',
+        dateTime: new Date(buildFutureIso(10)),
+        ticketPrice: 75,
+        totalSeats: 550,
+        availableSeats: 470,
+      });
+
+      const response = await request(app)
+        .patch(`/api/events/${validEventId}/seats`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ seats: 50 });
+
+      expect(response.status).toBe(200);
+      expect(response.body.success).toBe(true);
+      expect(mockedEventModel.findByIdAndUpdate).toHaveBeenCalledWith(
+        validEventId,
+        { $inc: { totalSeats: 50, availableSeats: 50 } },
+        { new: true, runValidators: true },
+      );
+      expect(response.body.data.event.totalSeats).toBe(550);
+      expect(response.body.data.event.availableSeats).toBe(470);
+    });
+  });
 });
