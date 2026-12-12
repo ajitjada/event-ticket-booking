@@ -21,3 +21,15 @@ export const env: EnvConfig = {
   jwtSecret: process.env.JWT_SECRET,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '1d',
 };
+
+export function getJwtSecret(): string {
+  const secret = process.env.JWT_SECRET || env.jwtSecret;
+  if (!secret) {
+    throw new Error('JWT_SECRET environment variable is required.');
+  }
+  return secret;
+}
+
+export function getJwtExpiresIn(): string {
+  return process.env.JWT_EXPIRES_IN || env.jwtExpiresIn || '1d';
+}
