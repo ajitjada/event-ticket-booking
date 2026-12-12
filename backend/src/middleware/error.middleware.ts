@@ -1,0 +1,26 @@
+import { NextFunction, Request, Response } from 'express';
+import { AppError } from '../utils/app-error';
+
+export function notFoundHandler(req: Request, _res: Response, next: NextFunction): void {
+  next(new AppError(`Route not found: ${req.method} ${req.originalUrl}`, 404));
+}
+
+export function errorHandler(
+  err: Error,
+  _req: Request,
+  res: Response,
+  _next: NextFunction,
+): void {
+  if (err instanceof AppError && err.isOperational) {
+    res.status(err.statusCode).json({
+      success: false,
+      message: err.message,
+    });
+    return;
+  }
+
+  res.status(500).json({
+    success: false,
+    message: 'Internal server error',
+  });
+}
