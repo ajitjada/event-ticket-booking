@@ -1,10 +1,10 @@
 import mongoose from 'mongoose';
-import { env } from './env';
+import { getMongoDbUri } from './env';
 
 export async function connectDatabase(): Promise<void> {
-  if (!env.mongodbUri) {
-    throw new Error('MONGODB_URI environment variable is required to connect to MongoDB Atlas.');
-  }
+  const mongoUri = getMongoDbUri();
 
-  await mongoose.connect(env.mongodbUri);
+  await mongoose.connect(mongoUri, {
+    serverSelectionTimeoutMS: 5000,
+  });
 }

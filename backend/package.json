@@ -9,7 +9,9 @@
     "start": "node dist/server.js",
     "test": "jest",
     "test:watch": "jest --watch",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "seed:events": "tsx src/seeds/event.seed.ts",
+    "seed:admin": "tsx src/seeds/admin.seed.ts"
   },
   "keywords": [],
   "license": "ISC",

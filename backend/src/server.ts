@@ -1,14 +1,11 @@
 import app from './app';
 import { connectDatabase } from './config/database';
-import { env } from './config/env';
+import { env, validateRequiredEnv } from './config/env';
 
 async function startServer(): Promise<void> {
-  if (env.mongodbUri) {
-    await connectDatabase();
-    console.log('Connected to MongoDB Atlas.');
-  } else {
-    console.warn('MONGODB_URI is not set. Starting server without database connection.');
-  }
+  validateRequiredEnv();
+  await connectDatabase();
+  console.log('Connected to MongoDB Atlas.');
 
   app.listen(env.port, () => {
     console.log(`Server running in ${env.nodeEnv} mode on http://localhost:${env.port}`);

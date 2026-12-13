@@ -1,3 +1,5 @@
+import mongoose from 'mongoose';
+import { BookingModel } from '../models/booking.model';
 import { EventModel } from '../models/event.model';
 import { AppError } from '../utils/app-error';
 import { isDuplicateKeyError } from '../utils/mongo-errors';
@@ -134,8 +136,45 @@ export class EventService {
 
     const nextTotalSeats = input.totalSeats ?? existing.totalSeats;
     const nextAvailableSeats = input.availableSeats ?? existing.availableSeats;
+
+    const inventoryBookedSeats = Math.max(0, existing.totalSeats - existing.availableSeats);
+    let confirmedBookedSeats = 0;
+
+    if (mongoose.Types.ObjectId.isValid(id)) {
+      const agg = await BookingModel.aggregate<{ totalBooked: number }>([
+        {
+          $match: {
+            event: new mongoose.Types.ObjectId(id),
+            status: 'confirmed',
+          },
+        },
+        {
+          $group: {
+            _id: null,
+            totalBooked: { $sum: '$tickets' },
+          },
+        },
+      ]);
+      confirmedBookedSeats = agg[0]?.totalBooked ?? 0;
+    }
+
+    const bookedSeats = Math.max(inventoryBookedSeats, confirmedBookedSeats);
+    if (nextTotalSeats < bookedSeats) {
+      throw new AppError(
+        `Total seats cannot be less than already booked seats (${bookedSeats})`,
+        400,
+      );
+    }
+
     if (nextAvailableSeats > nextTotalSeats) {
       throw new AppError('Available seats cannot exceed total seats', 400);
+    }
+
+    if (nextTotalSeats - nextAvailableSeats < bookedSeats) {
+      throw new AppError(
+        `Available seats cannot exceed unbooked capacity (${nextTotalSeats - bookedSeats})`,
+        400,
+      );
     }
 
     if (input.totalSeats !== undefined) {
@@ -165,6 +204,11 @@ export class EventService {
   }
 
   public async deleteEvent(id: string): Promise<void> {
+    const hasBookings = await BookingModel.exists({ event: id });
+    if (hasBookings) {
+      throw new AppError('Cannot delete an event that has existing bookings', 409);
+    }
+
     const deleted = await EventModel.findByIdAndDelete(id);
     if (!deleted) {
       throw new AppError('Event not found', 404);

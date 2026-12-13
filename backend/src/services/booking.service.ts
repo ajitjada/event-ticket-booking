@@ -31,6 +31,33 @@ interface BookingLike {
   cancelledAt?: Date;
 }
 
+function isTransactionUnsupportedError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) {
+    return false;
+  }
+
+  const errObj = error as {
+    code?: number;
+    codeName?: string;
+    message?: string;
+    originalError?: { code?: number; message?: string };
+  };
+
+  if (errObj.code === 20 || errObj.originalError?.code === 20) {
+    return true;
+  }
+
+  const messages = [errObj.message, errObj.originalError?.message].filter(
+    (msg): msg is string => typeof msg === 'string',
+  );
+
+  return messages.some(
+    (msg) =>
+      msg.includes('Transaction numbers are only allowed on a replica set member') ||
+      msg.includes('does not support retryable writes'),
+  );
+}
+
 export class BookingService {
   private toBookingDto(booking: BookingLike): BookingDto {
     return {
@@ -50,11 +77,32 @@ export class BookingService {
     };
   }
 
-  private async runInTransaction<T>(
-    work: (session: mongoose.ClientSession) => Promise<T>,
+  private async supportsTransactions(): Promise<boolean> {
+    const connection = mongoose.connection;
+    if (connection.readyState !== 1 || !connection.db) {
+      return true;
+    }
+
+    try {
+      const hello = await connection.db.admin().command({ hello: 1 });
+      return Boolean(hello.setName || hello.msg === 'isdbgrid');
+    } catch {
+      return false;
+    }
+  }
+
+  private async runWithOptionalTransaction<T>(
+    work: (session?: mongoose.ClientSession) => Promise<T>,
   ): Promise<T> {
+    const canUseTransactions = await this.supportsTransactions();
+    if (!canUseTransactions) {
+      return work(undefined);
+    }
+
     const session = await mongoose.startSession();
     session.startTransaction();
+
+    let fallbackWithoutTransaction = false;
 
     try {
       const result = await work(session);
@@ -62,17 +110,27 @@ export class BookingService {
       return result;
     } catch (error) {
       await session.abortTransaction();
-      throw error;
+      if (isTransactionUnsupportedError(error)) {
+        fallbackWithoutTransaction = true;
+      } else {
+        throw error;
+      }
     } finally {
       await session.endSession();
     }
+
+    if (fallbackWithoutTransaction) {
+      return work(undefined);
+    }
+
+    throw new AppError('Transaction failed unexpectedly', 500);
   }
 
   public async createBooking(
     userId: string,
     input: CreateBookingInput,
   ): Promise<CreateBookingResult> {
-    return this.runInTransaction(async (session) => {
+    return this.runWithOptionalTransaction(async (session) => {
       const now = new Date();
 
       const updatedEvent = await EventModel.findOneAndUpdate(
@@ -84,14 +142,14 @@ export class BookingService {
         {
           $inc: { availableSeats: -input.tickets },
         },
-        {
-          new: true,
-          session,
-        },
+        session ? { new: true, session } : { new: true },
       );
 
       if (!updatedEvent) {
-        const event = await EventModel.findById(input.eventId).session(session);
+        const event = session
+          ? await EventModel.findById(input.eventId).session(session)
+          : await EventModel.findById(input.eventId);
+
         if (!event) {
           throw new AppError('Event not found', 404);
         }
@@ -107,19 +165,31 @@ export class BookingService {
       const totalPrice = Number((input.tickets * updatedEvent.ticketPrice).toFixed(2));
       const bookedAt = new Date();
 
-      const [createdBooking] = await BookingModel.create(
-        [
-          {
-            user: userId,
-            event: input.eventId,
-            tickets: input.tickets,
-            totalPrice,
-            status: 'confirmed',
-            bookedAt,
-          },
-        ],
-        { session },
-      );
+      let createdBooking: BookingLike;
+      try {
+        const createdDocs = await BookingModel.create(
+          [
+            {
+              user: userId,
+              event: input.eventId,
+              tickets: input.tickets,
+              totalPrice,
+              status: 'confirmed',
+              bookedAt,
+            },
+          ],
+          session ? { session } : undefined,
+        );
+        createdBooking = createdDocs[0];
+      } catch (error) {
+        if (!session) {
+          await EventModel.updateOne(
+            { _id: input.eventId },
+            { $inc: { availableSeats: input.tickets } },
+          );
+        }
+        throw error;
+      }
 
       return {
         booking: this.toBookingDto(createdBooking),
@@ -150,8 +220,11 @@ export class BookingService {
   }
 
   public async cancelBooking(bookingId: string, userId: string): Promise<CreateBookingResult> {
-    return this.runInTransaction(async (session) => {
-      const booking = await BookingModel.findById(bookingId).session(session);
+    return this.runWithOptionalTransaction(async (session) => {
+      const booking = session
+        ? await BookingModel.findById(bookingId).session(session)
+        : await BookingModel.findById(bookingId);
+
       if (!booking) {
         throw new AppError('Booking not found', 404);
       }
@@ -164,7 +237,10 @@ export class BookingService {
         throw new AppError('Booking is already cancelled', 400);
       }
 
-      const event = await EventModel.findById(booking.event).session(session);
+      const event = session
+        ? await EventModel.findById(booking.event).session(session)
+        : await EventModel.findById(booking.event);
+
       if (!event) {
         throw new AppError('Event not found', 404);
       }
@@ -182,7 +258,7 @@ export class BookingService {
         {
           $set: { status: 'cancelled', cancelledAt: new Date() },
         },
-        { new: true, session },
+        session ? { new: true, session } : { new: true },
       );
 
       if (!cancelledBooking) {
@@ -199,10 +275,16 @@ export class BookingService {
         {
           $inc: { availableSeats: booking.tickets },
         },
-        { new: true, session },
+        session ? { new: true, session } : { new: true },
       );
 
       if (!restoredEvent) {
+        if (!session) {
+          await BookingModel.updateOne(
+            { _id: bookingId, status: 'cancelled' },
+            { $set: { status: 'confirmed' }, $unset: { cancelledAt: 1 } },
+          );
+        }
         throw new AppError('Available seats cannot exceed total seats', 400);
       }
 

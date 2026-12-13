@@ -1,7 +1,8 @@
 import { NextFunction, Request, Response } from 'express';
 import jwt, { JwtPayload } from 'jsonwebtoken';
+import mongoose from 'mongoose';
 import { getJwtSecret } from '../config/env';
-import { UserRole } from '../models/user.model';
+import { UserModel, UserRole } from '../models/user.model';
 import { AppError } from '../utils/app-error';
 
 interface TokenPayload extends JwtPayload {
@@ -20,7 +21,11 @@ function isTokenPayload(decoded: string | JwtPayload): decoded is TokenPayload {
   );
 }
 
-export function authenticate(req: Request, _res: Response, next: NextFunction): void {
+export async function authenticate(
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+): Promise<void> {
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -34,22 +39,42 @@ export function authenticate(req: Request, _res: Response, next: NextFunction): 
     return;
   }
 
+  let decodedPayload: TokenPayload;
   try {
     const decoded = jwt.verify(token, getJwtSecret());
     if (!isTokenPayload(decoded)) {
       next(new AppError('Invalid authentication token payload', 401));
       return;
     }
+    decodedPayload = decoded;
+  } catch {
+    next(new AppError('Invalid or expired authentication token', 401));
+    return;
+  }
+
+  try {
+    let resolvedEmail = decodedPayload.email;
+    let resolvedRole = decodedPayload.role;
+
+    if (mongoose.connection.readyState === 1) {
+      const dbUser = await UserModel.findById(decodedPayload.sub).select('email role');
+      if (!dbUser) {
+        next(new AppError('Authentication user no longer exists', 401));
+        return;
+      }
+      resolvedEmail = dbUser.email;
+      resolvedRole = dbUser.role;
+    }
 
     req.user = {
-      userId: decoded.sub,
-      email: decoded.email,
-      role: decoded.role,
+      userId: decodedPayload.sub,
+      email: resolvedEmail,
+      role: resolvedRole,
     };
 
     next();
-  } catch {
-    next(new AppError('Invalid or expired authentication token', 401));
+  } catch (error) {
+    next(error);
   }
 }
 

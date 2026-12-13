@@ -40,8 +40,8 @@ router.put(
   validateRequest(updateEventSchema),
   eventController.updateEvent,
 );
-router.patch(
-  '/:id/seats',
+router.post(
+  '/:id/add-seats',
   authenticate,
   requireAdmin,
   validateRequest(addSeatsSchema),

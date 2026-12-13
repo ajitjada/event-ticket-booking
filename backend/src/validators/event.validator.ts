@@ -5,6 +5,11 @@ const validDateString = z
   .string({ message: 'Date is required' })
   .refine((val) => !Number.isNaN(Date.parse(val)), 'Invalid date format');
 
+const futureDateString = validDateString.refine(
+  (val) => Date.parse(val) > Date.now(),
+  'Event date and time must be in the future',
+);
+
 const validObjectId = z
   .string({ message: 'Event ID is required' })
   .refine((val) => mongoose.isValidObjectId(val), 'Invalid event ID format');
@@ -55,7 +60,7 @@ export const createEventSchema = z.object({
       name: eventNameField,
       venue: venueField,
       category: categoryField,
-      dateTime: validDateString,
+      dateTime: futureDateString,
       ticketPrice: ticketPriceField,
       totalSeats: totalSeatsField,
       availableSeats: availableSeatsField.optional(),
@@ -79,7 +84,7 @@ export const updateEventSchema = z.object({
       name: eventNameField.optional(),
       venue: venueField.optional(),
       category: categoryField.optional(),
-      dateTime: validDateString.optional(),
+      dateTime: futureDateString.optional(),
       ticketPrice: ticketPriceField.optional(),
       totalSeats: totalSeatsField.optional(),
       availableSeats: availableSeatsField.optional(),

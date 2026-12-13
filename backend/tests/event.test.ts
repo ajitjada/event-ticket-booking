@@ -17,7 +17,16 @@ jest.mock('../src/models/event.model', () => ({
   },
 }));
 
+jest.mock('../src/models/booking.model', () => ({
+  __esModule: true,
+  BookingModel: {
+    exists: jest.fn(),
+    aggregate: jest.fn(),
+  },
+}));
+
 import app from '../src/app';
+import { BookingModel } from '../src/models/booking.model';
 import { EventModel } from '../src/models/event.model';
 
 const mockedEventModel = EventModel as unknown as {
@@ -28,6 +37,11 @@ const mockedEventModel = EventModel as unknown as {
   findByIdAndDelete: jest.Mock;
   find: jest.Mock;
   countDocuments: jest.Mock;
+};
+
+const mockedBookingModel = BookingModel as unknown as {
+  exists: jest.Mock;
+  aggregate: jest.Mock;
 };
 
 function createToken(role: 'user' | 'admin', id = '507f1f77bcf86cd799439099'): string {
@@ -58,6 +72,8 @@ describe('Event Management API (/api/events)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockedBookingModel.exists.mockResolvedValue(null);
+    mockedBookingModel.aggregate.mockResolvedValue([]);
   });
 
   describe('POST /api/events (Create Event)', () => {
@@ -181,6 +197,15 @@ describe('Event Management API (/api/events)', () => {
         .set('Authorization', `Bearer ${adminToken}`)
         .send({ ...validPayload, totalSeats: 50, availableSeats: 60 });
       expect(exceedingAvailableRes.status).toBe(400);
+
+      const pastDateRes = await request(app)
+        .post('/api/events')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({
+          ...validPayload,
+          dateTime: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+        });
+      expect(pastDateRes.status).toBe(400);
     });
   });
 
@@ -252,7 +277,8 @@ describe('Event Management API (/api/events)', () => {
   });
 
   describe('DELETE /api/events/:id (Delete Event)', () => {
-    it('9. Admin can delete an event', async () => {
+    it('9. Admin can delete an event without existing bookings', async () => {
+      mockedBookingModel.exists.mockResolvedValue(null);
       mockedEventModel.findByIdAndDelete.mockResolvedValue({
         _id: validEventId,
         eventCode: 'ROCK-2026',
@@ -264,6 +290,18 @@ describe('Event Management API (/api/events)', () => {
 
       expect(response.status).toBe(200);
       expect(response.body.success).toBe(true);
+    });
+
+    it('should reject deleting an event that has existing bookings (409)', async () => {
+      mockedBookingModel.exists.mockResolvedValue({ _id: '507f1f77bcf86cd799439088' });
+
+      const response = await request(app)
+        .delete(`/api/events/${validEventId}`)
+        .set('Authorization', `Bearer ${adminToken}`);
+
+      expect(response.status).toBe(409);
+      expect(response.body.success).toBe(false);
+      expect(mockedEventModel.findByIdAndDelete).not.toHaveBeenCalled();
     });
 
     it('10b. Normal user cannot delete events (403)', async () => {
@@ -436,15 +474,15 @@ describe('Event Management API (/api/events)', () => {
     });
   });
 
-  describe('PATCH /api/events/:id/seats (Add Seats)', () => {
+  describe('POST /api/events/:id/add-seats (Add Seats)', () => {
     it('25. Only admin can add seats (normal user rejected with 403, unauthenticated with 401)', async () => {
       const unauthRes = await request(app)
-        .patch(`/api/events/${validEventId}/seats`)
+        .post(`/api/events/${validEventId}/add-seats`)
         .send({ seats: 20 });
       expect(unauthRes.status).toBe(401);
 
       const userRes = await request(app)
-        .patch(`/api/events/${validEventId}/seats`)
+        .post(`/api/events/${validEventId}/add-seats`)
         .set('Authorization', `Bearer ${userToken}`)
         .send({ seats: 20 });
       expect(userRes.status).toBe(403);
@@ -454,7 +492,7 @@ describe('Event Management API (/api/events)', () => {
     it('26. Validate seats as a positive whole number (400)', async () => {
       for (const invalidSeats of [0, -10, 5.5, '25', undefined]) {
         const res = await request(app)
-          .patch(`/api/events/${validEventId}/seats`)
+          .post(`/api/events/${validEventId}/add-seats`)
           .set('Authorization', `Bearer ${adminToken}`)
           .send(invalidSeats === undefined ? {} : { seats: invalidSeats });
 
@@ -478,7 +516,7 @@ describe('Event Management API (/api/events)', () => {
       });
 
       const response = await request(app)
-        .patch(`/api/events/${validEventId}/seats`)
+        .post(`/api/events/${validEventId}/add-seats`)
         .set('Authorization', `Bearer ${adminToken}`)
         .send({ seats: 50 });
 
@@ -491,6 +529,121 @@ describe('Event Management API (/api/events)', () => {
       );
       expect(response.body.data.event.totalSeats).toBe(550);
       expect(response.body.data.event.availableSeats).toBe(470);
+    });
+
+    it('should return 404 when adding seats to a non-existent event', async () => {
+      mockedEventModel.findByIdAndUpdate.mockResolvedValue(null);
+
+      const response = await request(app)
+        .post(`/api/events/${validEventId}/add-seats`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ seats: 10 });
+
+      expect(response.status).toBe(404);
+      expect(response.body.success).toBe(false);
+    });
+  });
+
+  describe('GET /api/events/:id & Edge Cases (404 / Seat Consistency)', () => {
+    it('should return event details by id (200), 404 when missing, and 400 on invalid ObjectId', async () => {
+      mockedEventModel.findById.mockResolvedValue({
+        _id: validEventId,
+        eventCode: 'ROCK-2026',
+        name: 'Rock Night Live',
+        venue: 'Grand Arena',
+        category: 'Music',
+        dateTime: new Date(buildFutureIso(10)),
+        ticketPrice: 75,
+        totalSeats: 500,
+        availableSeats: 450,
+      });
+
+      const foundRes = await request(app)
+        .get(`/api/events/${validEventId}`)
+        .set('Authorization', `Bearer ${userToken}`);
+      expect(foundRes.status).toBe(200);
+      expect(foundRes.body.data.event.eventCode).toBe('ROCK-2026');
+
+      mockedEventModel.findById.mockResolvedValue(null);
+      const missingRes = await request(app)
+        .get(`/api/events/${validEventId}`)
+        .set('Authorization', `Bearer ${userToken}`);
+      expect(missingRes.status).toBe(404);
+
+      const invalidIdRes = await request(app)
+        .get('/api/events/not-an-object-id')
+        .set('Authorization', `Bearer ${userToken}`);
+      expect(invalidIdRes.status).toBe(400);
+    });
+
+    it('should reject updating event when missing (404) or when availableSeats would exceed totalSeats (400)', async () => {
+      mockedEventModel.findById.mockResolvedValue(null);
+      const missingUpdate = await request(app)
+        .put(`/api/events/${validEventId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ name: 'New Name' });
+      expect(missingUpdate.status).toBe(404);
+
+      mockedEventModel.findById.mockResolvedValue({
+        _id: validEventId,
+        eventCode: 'ROCK-2026',
+        totalSeats: 100,
+        availableSeats: 80,
+      });
+      const invalidSeatUpdate = await request(app)
+        .put(`/api/events/${validEventId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ totalSeats: 50 });
+      expect(invalidSeatUpdate.status).toBe(400);
+      expect(mockedEventModel.findByIdAndUpdate).not.toHaveBeenCalled();
+
+      // Test Case 14: Event capacity cannot become less than existing bookings (20 booked)
+      mockedBookingModel.aggregate.mockResolvedValue([{ totalBooked: 20 }]);
+      const belowBookedUpdate = await request(app)
+        .put(`/api/events/${validEventId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ totalSeats: 15, availableSeats: 15 });
+      expect(belowBookedUpdate.status).toBe(400);
+      expect(mockedEventModel.findByIdAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('should return 404 when deleting a non-existent event and totalPages 0 when listing is empty', async () => {
+      mockedEventModel.findByIdAndDelete.mockResolvedValue(null);
+      const missingDelete = await request(app)
+        .delete(`/api/events/${validEventId}`)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(missingDelete.status).toBe(404);
+
+      setupFindChain([], 0);
+      const emptyList = await request(app)
+        .get('/api/events')
+        .set('Authorization', `Bearer ${userToken}`);
+      expect(emptyList.status).toBe(200);
+      expect(emptyList.body.data.pagination).toEqual({
+        total: 0,
+        page: 1,
+        limit: 10,
+        totalPages: 0,
+      });
+    });
+
+    it('12. Admin routes reject missing and invalid JWT tokens with 401', async () => {
+      const postNoToken = await request(app).post('/api/events').send({});
+      expect(postNoToken.status).toBe(401);
+
+      const postInvalidToken = await request(app)
+        .post('/api/events')
+        .set('Authorization', 'Bearer invalid.jwt.token')
+        .send({});
+      expect(postInvalidToken.status).toBe(401);
+
+      const putNoToken = await request(app).put(`/api/events/${validEventId}`).send({});
+      expect(putNoToken.status).toBe(401);
+
+      const deleteInvalidToken = await request(app)
+        .delete(`/api/events/${validEventId}`)
+        .set('Authorization', 'Bearer invalid.jwt.token');
+      expect(deleteInvalidToken.status).toBe(401);
     });
   });
 });

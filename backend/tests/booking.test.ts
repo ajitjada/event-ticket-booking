@@ -12,6 +12,7 @@ jest.mock('../src/models/event.model', () => ({
     create: jest.fn(),
     findById: jest.fn(),
     findOneAndUpdate: jest.fn(),
+    updateOne: jest.fn(),
     findByIdAndUpdate: jest.fn(),
     findByIdAndDelete: jest.fn(),
     find: jest.fn(),
@@ -26,6 +27,7 @@ jest.mock('../src/models/booking.model', () => ({
     find: jest.fn(),
     findById: jest.fn(),
     findOneAndUpdate: jest.fn(),
+    updateOne: jest.fn(),
   },
 }));
 
@@ -36,6 +38,7 @@ import { EventModel } from '../src/models/event.model';
 const mockedEventModel = EventModel as unknown as {
   findById: jest.Mock;
   findOneAndUpdate: jest.Mock;
+  updateOne: jest.Mock;
 };
 
 const mockedBookingModel = BookingModel as unknown as {
@@ -43,6 +46,7 @@ const mockedBookingModel = BookingModel as unknown as {
   find: jest.Mock;
   findById: jest.Mock;
   findOneAndUpdate: jest.Mock;
+  updateOne: jest.Mock;
 };
 
 function createToken(role: 'user' | 'admin', id: string): string {
@@ -554,5 +558,235 @@ describe('Ticket Booking API (/api/bookings) - Feature 2: View & Cancellation', 
     expect(response.status).toBe(400);
     expect(mockSession.abortTransaction).toHaveBeenCalledTimes(1);
     expect(mockSession.commitTransaction).not.toHaveBeenCalled();
+  });
+
+  it('should prevent overbooking under concurrent booking requests and return 404 for missing resources', async () => {
+    // 1. Concurrent booking race simulation: 3 seats left, two users concurrently request 3 seats
+    const mockSession1 = {
+      startTransaction: jest.fn(),
+      commitTransaction: jest.fn().mockResolvedValue(undefined),
+      abortTransaction: jest.fn().mockResolvedValue(undefined),
+      endSession: jest.fn().mockResolvedValue(undefined),
+    };
+    const mockSession2 = {
+      startTransaction: jest.fn(),
+      commitTransaction: jest.fn().mockResolvedValue(undefined),
+      abortTransaction: jest.fn().mockResolvedValue(undefined),
+      endSession: jest.fn().mockResolvedValue(undefined),
+    };
+    jest
+      .spyOn(mongoose, 'startSession')
+      .mockResolvedValueOnce(mockSession1 as never)
+      .mockResolvedValueOnce(mockSession2 as never)
+      .mockResolvedValueOnce(mockSession1 as never)
+      .mockResolvedValueOnce(mockSession2 as never);
+
+    let remainingSeats = 3;
+    mockedEventModel.findOneAndUpdate.mockImplementation(async (filter) => {
+      const requested = filter.availableSeats?.$gte ?? 0;
+      if (remainingSeats >= requested) {
+        remainingSeats -= requested;
+        return {
+          _id: eventId,
+          ticketPrice: 50,
+          totalSeats: 10,
+          availableSeats: remainingSeats,
+        };
+      }
+      return null;
+    });
+    mockedEventModel.findById.mockReturnValue({
+      session: jest.fn().mockResolvedValue({
+        _id: eventId,
+        dateTime: futureDate,
+        totalSeats: 10,
+        availableSeats: 0,
+      }),
+    });
+    mockedBookingModel.create.mockImplementation(async (docs) => [
+      { _id: bookingId, ...docs[0], bookedAt: new Date() },
+    ]);
+
+    const [firstRes, secondRes] = await Promise.all([
+      request(app)
+        .post('/api/bookings')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({ eventId, tickets: 3 }),
+      request(app)
+        .post('/api/bookings')
+        .set('Authorization', `Bearer ${otherUserToken}`)
+        .send({ eventId, tickets: 3 }),
+    ]);
+
+    const statuses = [firstRes.status, secondRes.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([201, 400]);
+    expect(remainingSeats).toBe(0);
+    expect(mockedBookingModel.create).toHaveBeenCalledTimes(1);
+
+    // 2. Booking non-existent event -> 404
+    mockedEventModel.findOneAndUpdate.mockResolvedValue(null);
+    mockedEventModel.findById.mockReturnValue({
+      session: jest.fn().mockResolvedValue(null),
+    });
+    const missingEventBookRes = await request(app)
+      .post('/api/bookings')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ eventId, tickets: 1 });
+    expect(missingEventBookRes.status).toBe(404);
+
+    // 3. Get missing booking -> 404
+    mockedBookingModel.findById.mockReturnValue({
+      populate: jest.fn().mockResolvedValue(null),
+    });
+    const missingGetRes = await request(app)
+      .get(`/api/bookings/${bookingId}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(missingGetRes.status).toBe(404);
+
+    // 4. Cancel missing booking -> 404
+    mockedBookingModel.findById.mockReturnValue({
+      session: jest.fn().mockResolvedValue(null),
+    });
+    const missingCancelRes = await request(app)
+      .patch(`/api/bookings/${bookingId}/cancel`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(missingCancelRes.status).toBe(404);
+  });
+});
+
+describe('Ticket Booking API (/api/bookings) - Standalone MongoDB Fallback & Compensation', () => {
+  const userId = '507f1f77bcf86cd799439011';
+  const eventId = '507f1f77bcf86cd799439021';
+  const bookingId = '507f1f77bcf86cd799439031';
+  const userToken = createToken('user', userId);
+  const futureDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.restoreAllMocks();
+  });
+
+  it('should fall back to atomic operations when MongoDB does not support transactions (code 20)', async () => {
+    const mockSession = buildSessionSpy();
+    const standaloneTxError = Object.assign(
+      new Error('Transaction numbers are only allowed on a replica set member or mongos'),
+      { code: 20, codeName: 'IllegalOperation' },
+    );
+
+    mockedEventModel.findOneAndUpdate
+      .mockRejectedValueOnce(standaloneTxError)
+      .mockResolvedValueOnce({
+        _id: eventId,
+        ticketPrice: 45,
+        totalSeats: 150,
+        availableSeats: 149,
+      });
+
+    mockedBookingModel.create.mockImplementation(async (docs) => [
+      {
+        _id: bookingId,
+        ...docs[0],
+        bookedAt: new Date(),
+      },
+    ]);
+
+    const response = await request(app)
+      .post('/api/bookings')
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ eventId, tickets: 1 });
+
+    expect(response.status).toBe(201);
+    expect(response.body.success).toBe(true);
+    expect(response.body.data.booking.tickets).toBe(1);
+    expect(response.body.data.booking.totalPrice).toBe(45);
+    expect(response.body.data.availableSeats).toBe(149);
+    expect(mockSession.abortTransaction).toHaveBeenCalledTimes(1);
+    expect(mockSession.endSession).toHaveBeenCalledTimes(1);
+    expect(mockedEventModel.findOneAndUpdate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        _id: eventId,
+        availableSeats: { $gte: 1 },
+      }),
+      { $inc: { availableSeats: -1 } },
+      { new: true },
+    );
+  });
+
+  it('should compensate by restoring seats if booking creation fails in standalone fallback mode', async () => {
+    buildSessionSpy();
+    const standaloneTxError = Object.assign(
+      new Error('Transaction numbers are only allowed on a replica set member or mongos'),
+      { code: 20 },
+    );
+
+    mockedEventModel.findOneAndUpdate
+      .mockRejectedValueOnce(standaloneTxError)
+      .mockResolvedValueOnce({
+        _id: eventId,
+        ticketPrice: 45,
+        totalSeats: 150,
+        availableSeats: 148,
+      });
+    mockedEventModel.updateOne.mockResolvedValue({ modifiedCount: 1 });
+    mockedBookingModel.create.mockRejectedValue(new Error('Unexpected write failure'));
+
+    const response = await request(app)
+      .post('/api/bookings')
+      .set('Authorization', `Bearer ${userToken}`)
+      .send({ eventId, tickets: 2 });
+
+    expect(response.status).toBe(500);
+    expect(mockedEventModel.updateOne).toHaveBeenCalledWith(
+      { _id: eventId },
+      { $inc: { availableSeats: 2 } },
+    );
+  });
+
+  it('should support standalone cancellation and revert status if seat restoration fails', async () => {
+    buildSessionSpy();
+    const standaloneTxError = Object.assign(
+      new Error('Transaction numbers are only allowed on a replica set member or mongos'),
+      { code: 20 },
+    );
+
+    mockedBookingModel.findById
+      .mockReturnValueOnce({
+        session: jest.fn().mockRejectedValue(standaloneTxError),
+      })
+      .mockResolvedValueOnce({
+        _id: bookingId,
+        user: userId,
+        event: eventId,
+        tickets: 10,
+        status: 'confirmed',
+      });
+
+    mockedEventModel.findById.mockResolvedValueOnce({
+      _id: eventId,
+      dateTime: futureDate,
+      totalSeats: 100,
+      availableSeats: 95,
+    });
+
+    mockedBookingModel.findOneAndUpdate.mockResolvedValueOnce({
+      _id: bookingId,
+      user: userId,
+      event: eventId,
+      tickets: 10,
+      status: 'cancelled',
+    });
+
+    mockedEventModel.findOneAndUpdate.mockResolvedValueOnce(null);
+    mockedBookingModel.updateOne.mockResolvedValue({ modifiedCount: 1 });
+
+    const response = await request(app)
+      .patch(`/api/bookings/${bookingId}/cancel`)
+      .set('Authorization', `Bearer ${userToken}`);
+
+    expect(response.status).toBe(400);
+    expect(mockedBookingModel.updateOne).toHaveBeenCalledWith(
+      { _id: bookingId, status: 'cancelled' },
+      { $set: { status: 'confirmed' }, $unset: { cancelledAt: 1 } },
+    );
   });
 });

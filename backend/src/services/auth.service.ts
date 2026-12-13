@@ -53,6 +53,8 @@ export class AuthService {
   }
 
   public async register(input: RegisterInput): Promise<AuthResponseDto> {
+    getJwtSecret();
+
     const normalizedEmail = input.email.trim().toLowerCase();
 
     const existingUser = await UserModel.findOne({ email: normalizedEmail });

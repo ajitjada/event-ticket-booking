@@ -1,6 +1,11 @@
 import dotenv from 'dotenv';
+import path from 'path';
 
-dotenv.config({ quiet: true });
+export const backendEnvPath = path.resolve(__dirname, '../../.env');
+
+if (process.env.NODE_ENV !== 'test' && !process.env.JEST_WORKER_ID) {
+  dotenv.config({ path: backendEnvPath, quiet: true });
+}
 
 export interface EnvConfig {
   port: number;
@@ -22,8 +27,16 @@ export const env: EnvConfig = {
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '1d',
 };
 
+export function getMongoDbUri(): string {
+  const uri = process.env.MONGODB_URI?.trim();
+  if (!uri) {
+    throw new Error('MONGODB_URI environment variable is required to connect to MongoDB Atlas.');
+  }
+  return uri;
+}
+
 export function getJwtSecret(): string {
-  const secret = process.env.JWT_SECRET || env.jwtSecret;
+  const secret = process.env.JWT_SECRET?.trim();
   if (!secret) {
     throw new Error('JWT_SECRET environment variable is required.');
   }
@@ -31,5 +44,10 @@ export function getJwtSecret(): string {
 }
 
 export function getJwtExpiresIn(): string {
-  return process.env.JWT_EXPIRES_IN || env.jwtExpiresIn || '1d';
+  return process.env.JWT_EXPIRES_IN?.trim() || env.jwtExpiresIn || '1d';
+}
+
+export function validateRequiredEnv(): void {
+  getMongoDbUri();
+  getJwtSecret();
 }
