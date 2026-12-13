@@ -31,12 +31,12 @@ TicketFlow lets users browse upcoming events, filter by venue, category, date, o
 
 ## 📸 Screenshots
 
-> Screenshots are not yet captured in [`screenshots/`](screenshots/). Add images below once captured from the running app:
 
-- **Login & Registration**: `<!-- Placeholder: screenshots/01-login.png | screenshots/02-register.png -->`
-- **Upcoming Events & Booking Modal**: `<!-- Placeholder: screenshots/03-events-dashboard.png | screenshots/04-booking-modal.png -->`
-- **My Bookings**: `<!-- Placeholder: screenshots/05-my-bookings.png -->`
-- **Admin Dashboard & Create Event**: `<!-- Placeholder: screenshots/06-admin-dashboard.png | screenshots/07-create-event.png -->`
+- **Login & Registration**: ![Login](screenshots/login.jpg)
+- **Upcoming Events & Booking Modal**: ![Events Dashboard](screenshots/event.jpg)
+- **My Bookings**: ![My Bookings](screenshots/myBooking.jpg)
+- **Admin Dashboard & Create Event**: ![Admin Dashboard](screenshots/admin.jpg)
+- **Create New Event**: ![Create New Event](screenshots/createEvent.jpg)
 
 ## 🚀 Installation & Setup
 
